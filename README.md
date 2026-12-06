@@ -4,7 +4,7 @@
 # KISSWDEV NEXUS ENGINE
 ### v1.5 Beta — Adaptive Rendering & Performance Framework
 
-NEXUS is an experimental, Rust-based graphics performance and runtime optimization project derived from the Darner project, with selected adaptations from VIctory-Hydra.
+NEXUS is an experimental, Rust-based graphics performance and runtime optimization project !
 
 ## Core Features
 
