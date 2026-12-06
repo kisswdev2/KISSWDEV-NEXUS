@@ -1,0 +1,503 @@
+--- a/BUILD-NEXUS.cmd
++++ b/BUILD-NEXUS.cmd
+@@ -4,7 +4,7 @@
+ where cargo >nul 2>&1 || (echo Install Rust with rustup and Visual Studio C++ Build Tools first. & pause & exit /b 1)
+ set "PROFILE=release"
+ if /i "%~1"=="fast" set "PROFILE=fast"
+-echo Building KISSWDEV NEXUS 1.1 (%PROFILE%)...
++echo Building KISSWDEV NEXUS 1.2 (%PROFILE%)...
+ cargo build --locked --profile %PROFILE% -p darner
+ if errorlevel 1 (echo Build failed. Save the Cargo error for troubleshooting. & pause & exit /b 1)
+ echo Output: %CD%\target\%PROFILE%\darner.exe
+--- a/PLAY-NEXUS.ps1
++++ b/PLAY-NEXUS.ps1
+@@ -1,6 +1,6 @@
+ param(
+     [Parameter(Mandatory)][string]$GameExe,
+-    [ValidateSet('baseline','adaptive','stable30','maxfps','gpu30','gpu30max','stream30','light30')][string]$Profile = 'gpu30',
++    [ValidateSet('baseline','adaptive','stable30','maxfps','gpu30','gpu30max','stream30','light30','boost30','mem30','turbo30','trace30','smooth60')][string]$Profile = 'boost30',
+     [ValidateSet('release','fast')][string]$Build = 'release',
+     [string]$StreamlineDir,
+     [switch]$Preload,
+@@ -18,11 +18,12 @@
+ $settings = Join-Path $homeDir 'darner-settings.txt'
+ # Preserve F1 edits when repeating the same v1.1 profile. Switching profiles
+ # or -ResetProfile restores its exact settings. Existing v1.0 settings are backed up.
+-$marker = Join-Path $homeDir 'nexus-profile-1.1.txt'
++$marker = Join-Path $homeDir 'nexus-profile-1.2.txt'
++$profileFile = Join-Path $root "nexus\profiles\$Profile.txt"
+ $previous = if (Test-Path -LiteralPath $marker) { (Get-Content -LiteralPath $marker -Raw).Trim() } else { '' }
+ if ($ResetProfile -or $previous -ne $Profile -or !(Test-Path -LiteralPath $settings)) {
+     if (Test-Path -LiteralPath $settings) { Copy-Item -LiteralPath $settings -Destination "$settings.$stamp.bak" }
+-    Copy-Item -LiteralPath (Join-Path $root "nexus\profiles\$Profile.txt") -Destination $settings -Force
++    Copy-Item -LiteralPath $profileFile -Destination $settings -Force
+     Set-Content -LiteralPath $marker -Value $Profile -Encoding ASCII
+ }
+ # Snapshot settings for reproducibility; keep the original cache and SDKs.
+@@ -43,11 +44,13 @@
+     New-Item -ItemType Directory -Force -Path $benchDir | Out-Null
+     $csv = Join-Path $benchDir "$Profile-$stamp.csv"
+     Copy-Item -LiteralPath $settings -Destination "$csv.settings.txt"
++    Copy-Item -LiteralPath $profileFile -Destination "$csv.profile.txt"
+     $arguments = @('play', $game, '--series-s', '--fps', '30', '--set', "DARNER_BENCH_CSV=$csv", '--set', 'DARNER_UPDATE_CHECK=0')
+     # Explicit overrides preserve NEXUS flags even if the original menu rewrites its saved settings.
+-    Get-Content -LiteralPath $settings | Where-Object { $_ -match '^DARNER_NEXUS_' } | ForEach-Object { $arguments += @('--set', $_) }
++    # F1 may rewrite its own settings file; read experimental switches from the profile template.
++    Get-Content -LiteralPath $profileFile | Where-Object { $_ -match '^DARNER_(NEXUS_[A-Z0-9_]+|RAM_TRIM|RAM_TRIM_SLICE_MB|RAM_TRIM_SET_MB|RAM_TRIM_FREE_MB|LONG_FRAMES|CARD_METER_PIPELINES)=' } | ForEach-Object { $arguments += @('--set', $_) }
+     if ($Preload) { $arguments += '--preload' }
+-    Write-Host "NEXUS 1.1 $Profile | benchmark: $csv"
++    Write-Host "NEXUS 1.2 $Profile | benchmark: $csv"
+     Push-Location $root
+     try { & $runner @arguments; if ($LASTEXITCODE -ne 0) { throw "Runner exited with $LASTEXITCODE" } }
+     finally { Pop-Location }
+--- a/README-NEXUS-RO.md
++++ b/README-NEXUS-RO.md
+@@ -1,3 +1,21 @@
++# NEXUS 1.2 Experimental – Smart GPU Edition
++
++Update peste sursa 1.1; pastreaza target si cache-ul. Backup inainte. Ruleaza BUILD-NEXUS.cmd.
++
++Profiluri noi: boost30 (VRS adaptiv), mem30 (boost30 + upstream soft RAM trim), turbo30 (VRS fix 2x2 + soft trim + ambient redus), trace30 (profilare GPU per pipeline, diagnostic cu overhead), smooth60 (boost30 + DLSS FG 2x, optional; FPS afisat nu FPS nativ). Niciun profil nu garanteaza 30 sau 60 FPS.
++
++NEXUS 1.2 VRS in HUD: rata selectata / numarul de scope-uri aplicate in ultima fereastra de aproximativ o secunda. PENDING = niciun draw eligibil verificat inca; UNSUPPORTED = capabilitate indisponibila. Zero scope-uri inseamna ca nu exista aplicari in acea fereastra (inclusiv 1x1). Rata se schimba numai pentru draw-urile eligibile deja definite in 1.1; nu este culling sau reducere de geometrie. GPU busy este estimarea cozii host. 2 ferestre lente cu GPU ocupat ridica shading rate; 5 ferestre cu headroom il reduc.
++
++Soft RAM trim este cod upstream existent (ramtrim.rs), nu un allocator nou; poate provoca page faults si nu reduce commit-ul. turbo30 poate intuneca imaginea. trace30 produce linii `card pipeline`/`card program`, poate incetini jocul; foloseste-l doar pentru diagnostic. Build UNKNOWN nu este rezolvat; verificarile hash si octeti raman active. Nu am schimbat shaders sau skip-uri de draw arbitrare.
++
++Exemplu: powershell -ExecutionPolicy RemoteSigned -File ".\PLAY-NEXUS.ps1" -GameExe "C:\Games\Grand Theft Auto VI\game\game_scarlett_master.exe" -Profile boost30 -ResetProfile
++
++Verifica scriptul si deblocheaza doar fisierul propriu daca Windows il marcheaza ca descarcat. Testeaza aceeasi ruta cu cache cald si FG off; compara CSV. Trimite si logul cu NEXUS 1.2 VRS window si, pentru trace30, card program/pipeline.
++
++Validare locala: arhiva/diff, verificari statice de profiluri. Rust/Windows build si test GPU indisponibile in mediul de creare. Testele Rust pentru controller sunt incluse, dar neexecutate.
++
++---
++
+ # KISSWDEV NEXUS 1.1 — Anti-Stutter Experimental
+ 
+ ## Ce este nou
+--- a/crates/darner-gpu/src/host/panel.rs
++++ b/crates/darner-gpu/src/host/panel.rs
+@@ -676,6 +676,9 @@
+         group.push(n.reflex.clone());
+         let (rays, on) = n.rays;
+         group.push(StatRow::Metric { label: tr("panel.metric.ray_tracing").to_owned(), value: tr(rays).to_owned(), color: if on { theme::PINK } else { theme::MUTED }, bold: on, small: false });
++        if crate::nexus_vrs::requested() {
++            group.push(StatRow::Metric { label: "NEXUS 1.2 VRS".into(), value: crate::nexus_vrs::hud(), color: theme::MUTED, bold: false, small: false });
++        }
+         groups.push(group);
+     }
+     if parts.gpu {
+--- a/crates/darner-gpu/src/host.rs
++++ b/crates/darner-gpu/src/host.rs
+@@ -1852,10 +1852,11 @@
+ 
+ /// For the frame-rate line: [`CARD_CLOCK_US`] per frame, `ms` being the
+ /// frame's time.
+-fn card_clock_line(frames: f64, ms: f64) {
++fn card_clock_line(frames: f64, ms: f64, draws: f64) {
+     gaps::report();
+     let [idle, behind, stood] =
+         [0, 1, 2].map(|i| take(&CARD_CLOCK_US[i], &CARD_CLOCK_TAKEN[i]) as f64 / 1000.0 / frames);
++    crate::nexus_vrs::observe(ms, idle, draws);
+     tracing::info!(
+         "the card's clock per frame: nothing of ours queued {idle:.1} ms (the card about {:.0}% busy by this count), \
+          {behind:.1} ms of that while the submitting thread was working (the card idle behind us), the rest outside marked submit work; the submitting thread stood waiting for the card {stood:.1} ms",
+@@ -19452,7 +19453,7 @@
+         crate::queue::behind_line(frames);
+         crate::streamline::line(frames);
+         crate::resource::slot_evict_line();
+-        card_clock_line(frames, ms);
++        card_clock_line(frames, ms, draws);
+         crate::cardmeter::line(frames);
+         two_queues::line(frames);
+         #[cfg(feature = "diagnostics")]
+--- a/crates/darner-gpu/src/nexus_vrs.rs
++++ b/crates/darner-gpu/src/nexus_vrs.rs
+@@ -1,20 +1,103 @@
+ //! NEXUS 1.1 experimental Tier 1 VRS. Based on the host VRS approach in
+ //! VIctory-Hydra-main/crates/victory-gpu/src/vrs.rs (GPL-3.0-or-later).
+ //! No title offsets; no shading-rate image or extra GPU resources.
+-use std::sync::{OnceLock, atomic::{AtomicU64, Ordering::Relaxed}};
++use std::sync::{OnceLock, atomic::{AtomicU8, AtomicU64, Ordering::Relaxed}};
+ use windows::Win32::Graphics::Direct3D12::*;
+ use windows::core::Interface;
+ 
+-fn rate() -> Option<D3D12_SHADING_RATE> {
+-    static RATE: OnceLock<Option<D3D12_SHADING_RATE>> = OnceLock::new();
+-    *RATE.get_or_init(|| match std::env::var("DARNER_NEXUS_VRS").as_deref() {
+-        Ok("1x2") => Some(D3D12_SHADING_RATE_1X2),
+-        Ok("2x1") => Some(D3D12_SHADING_RATE_2X1),
+-        Ok("2x2") => Some(D3D12_SHADING_RATE_2X2),
+-        _ => None,
++#[derive(Clone, Copy, PartialEq, Eq)]
++enum Mode { Off, Vertical, Horizontal, Coarse, Adaptive }
++fn mode() -> Mode {
++    static MODE: OnceLock<Mode> = OnceLock::new();
++    *MODE.get_or_init(|| match std::env::var("DARNER_NEXUS_VRS").as_deref() {
++        Ok("1x2") => Mode::Vertical, Ok("2x1") => Mode::Horizontal,
++        Ok("2x2") => Mode::Coarse, Ok("auto") => Mode::Adaptive,
++        _ => Mode::Off,
+     })
+ }
++// Adaptive mode starts with the conservative rate. Only the existing eligible
++// passes are affected, and every scope still restores 1x1 on drop.
++static ADAPTIVE_RATE: AtomicU8 = AtomicU8::new(1);
++static CAPABILITY: AtomicU8 = AtomicU8::new(0); // 0 pending, 1 unsupported, 2 supported
++static WINDOW_SCOPES: AtomicU64 = AtomicU64::new(0);
++fn rate() -> Option<D3D12_SHADING_RATE> {
++    match mode() {
++        Mode::Off => None,
++        Mode::Vertical => Some(D3D12_SHADING_RATE_1X2),
++        Mode::Horizontal => Some(D3D12_SHADING_RATE_2X1),
++        Mode::Coarse => Some(D3D12_SHADING_RATE_2X2),
++        Mode::Adaptive => match ADAPTIVE_RATE.load(Relaxed) {
++            0 => None, 1 => Some(D3D12_SHADING_RATE_1X2), _ => Some(D3D12_SHADING_RATE_2X2),
++        },
++    }
++}
+ pub(crate) fn enabled() -> bool { rate().is_some() }
++pub(crate) fn requested() -> bool { mode() != Mode::Off }
++fn rate_name() -> &'static str {
++    match rate() {
++        None => "1x1", Some(r) if r == D3D12_SHADING_RATE_1X2 => "1x2",
++        Some(r) if r == D3D12_SHADING_RATE_2X1 => "2x1", Some(_) => "2x2",
++    }
++}
++pub(crate) fn hud() -> String {
++    match CAPABILITY.load(Relaxed) {
++        0 => "PENDING".into(), 1 => "UNSUPPORTED".into(),
++        _ => format!("{} / {}", rate_name(), WINDOW_SCOPES.load(Relaxed)),
++    }
++}
++// Pure hysteresis policy: change at most once per two high or five low windows.
++// At a 30 FPS cap, a short/idle window restores quality instead of chasing FPS.
++// The GPU busy value is the host queue-clock estimate, not a GPU hardware counter.
++#[derive(Default)]
++struct Control { high: u8, low: u8 }
++impl Control {
++    fn step(&mut self, current: u8, ms: f64, busy: f64, draws: f64) -> u8 {
++        if !ms.is_finite() || !busy.is_finite() || draws < 100.0 {
++            self.high = 0; self.low = 0; return current;
++        }
++        if ms > 35.0 && busy >= 0.85 {
++            self.low = 0; self.high = self.high.saturating_add(1);
++            if self.high >= 2 { self.high = 0; return (current + 1).min(2); }
++        } else if ms <= 34.0 && busy <= 0.70 {
++            self.high = 0; self.low = self.low.saturating_add(1);
++            if self.low >= 5 { self.low = 0; return current.saturating_sub(1); }
++        } else { self.high = 0; self.low = 0; }
++        current
++    }
++}
++/// Called by the existing once-per-second frame meter, independently of COPY admission.
++pub(crate) fn observe(ms: f64, idle_ms: f64, draws: f64) {
++    if !requested() { return; }
++    static PREV: AtomicU64 = AtomicU64::new(0);
++    static CONTROL: std::sync::Mutex<Control> = std::sync::Mutex::new(Control { high: 0, low: 0 });
++    let count = scopes();
++    let delta = count.saturating_sub(PREV.swap(count, Relaxed));
++    WINDOW_SCOPES.store(delta, Relaxed);
++    let busy = if ms > 0.0 { (1.0 - idle_ms / ms).clamp(0.0, 1.0) } else { 0.0 };
++    if mode() == Mode::Adaptive && CAPABILITY.load(Relaxed) == 2 {
++        if let Ok(mut c) = CONTROL.lock() {
++            let old = ADAPTIVE_RATE.load(Relaxed);
++            ADAPTIVE_RATE.store(c.step(old, ms, busy, draws), Relaxed);
++        }
++    }
++    tracing::info!(rate = rate_name(), capability = CAPABILITY.load(Relaxed), scopes_window = delta,
++        frame_ms = ms, busy_estimate = busy, draws_per_frame = draws, "NEXUS 1.2 VRS window");
++}
++#[cfg(test)]
++mod tests {
++    use super::Control;
++    #[test] fn raises_only_after_two_gpu_bound_windows() {
++        let mut c=Control::default(); assert_eq!(c.step(1,44.0,0.93,3000.0),1);
++        assert_eq!(c.step(1,44.0,0.93,3000.0),2);
++    }
++    #[test] fn cpu_bound_or_menu_does_not_raise() {
++        let mut c=Control::default(); for _ in 0..10 { assert_eq!(c.step(1,50.0,0.4,3000.0),1); assert_eq!(c.step(1,50.0,0.99,10.0),1); }
++    }
++    #[test] fn restores_quality_slowly() {
++        let mut c=Control::default(); for _ in 0..4 { assert_eq!(c.step(2,33.0,0.6,3000.0),2); }
++        assert_eq!(c.step(2,33.0,0.6,3000.0),1);
++    }
++}
+ fn supported() -> bool {
+     static SUPPORTED: OnceLock<bool> = OnceLock::new();
+     let Some(host) = crate::host::host_made() else { return false };
+@@ -25,6 +108,7 @@
+             D3D12_FEATURE_D3D12_OPTIONS6, (&raw mut o).cast(),
+             size_of::<D3D12_FEATURE_DATA_D3D12_OPTIONS6>() as u32,
+         ) }.is_ok() && o.VariableShadingRateTier.0 >= 1;
++        CAPABILITY.store(if ok { 2 } else { 1 }, Relaxed);
+         tracing::info!(supported = ok, tier = o.VariableShadingRateTier.0, "NEXUS VRS capability");
+         ok
+     })
+--- a/nexus/profiles/boost30.txt
++++ b/nexus/profiles/boost30.txt
+@@ -0,0 +1,49 @@
++# KISSWDEV NEXUS 1.2 Experimental / RTX 4070 Laptop 8 GB, RAM 32 GB
++DARNER_ADAPTER=NVIDIA GeForce RTX 4070 Laptop GPU
++DARNER_MENU_SETTINGS_VERSION=2
++DARNER_MENU_AUTO_OFFERED=1
++DARNER_UPDATE_CHECK=0
++DARNER_MENU_PRESET=low
++DARNER_MENU_CONSOLE=series-s
++DARNER_MENU_S_RES=540
++DARNER_MENU_S_OUT=
++DARNER_MENU_RES=1080to1440
++DARNER_MENU_DLSS=performance
++DARNER_DLSS_PRESET=k
++DARNER_MENU_FG_TYPE=dlss
++DARNER_MENU_FRAMEGEN=0
++DARNER_MENU_FPS=30
++DARNER_MENU_RT=off
++DARNER_REFLEX=boost
++DARNER_TEXTURE_QUALITY=half
++DARNER_VRAM_BUDGET_MB=6400
++DARNER_WATER_LIGHT=0
++DARNER_AMBIENT=0.8
++DARNER_AMBIENT_SPECULAR=0
++DARNER_AMBIENT_AIR=1
++DARNER_CONTROLS=keyboard
++DARNER_MOUSE_CAPTURE=1
++DARNER_MNK=1
++DARNER_FULLSCREEN=1
++DARNER_PANEL=1
++DARNER_PANEL_FPS=1
++DARNER_PANEL_GPU=1
++DARNER_PANEL_MEMORY=1
++DARNER_PANEL_CPU=1
++DARNER_UPLOAD_AHEAD=1
++DARNER_TEXTURE_NO_WAIT=1
++DARNER_AHEAD_ADMIT=1
++DARNER_AHEAD_ADMIT_MB=16
++DARNER_AHEAD_ADMIT_GAP_MS=16
++DARNER_AHEAD_ADMIT_WAIT_PCT=25
++DARNER_PRESENT_ASIDE=0
++DARNER_PRESENT_QUEUE=0
++DARNER_NEXUS_ADAPTIVE=1
++DARNER_NEXUS_GRAPHICS=1
++DARNER_NEXUS_LOW_SHADOWS=1024
++DARNER_NEXUS_LOW_VOLUMETRIC=1
++DARNER_NEXUS_LOD_SCALE=0.35
++DARNER_NEXUS_SMALL_CULL=2.0
++DARNER_NEXUS_VEHICLE_LOD_BIAS=1.0
++DARNER_NEXUS_VRS=auto
++DARNER_LONG_FRAMES=1
+--- a/nexus/profiles/mem30.txt
++++ b/nexus/profiles/mem30.txt
+@@ -0,0 +1,53 @@
++# KISSWDEV NEXUS 1.2 Experimental / RTX 4070 Laptop 8 GB, RAM 32 GB
++DARNER_ADAPTER=NVIDIA GeForce RTX 4070 Laptop GPU
++DARNER_MENU_SETTINGS_VERSION=2
++DARNER_MENU_AUTO_OFFERED=1
++DARNER_UPDATE_CHECK=0
++DARNER_MENU_PRESET=low
++DARNER_MENU_CONSOLE=series-s
++DARNER_MENU_S_RES=540
++DARNER_MENU_S_OUT=
++DARNER_MENU_RES=1080to1440
++DARNER_MENU_DLSS=performance
++DARNER_DLSS_PRESET=k
++DARNER_MENU_FG_TYPE=dlss
++DARNER_MENU_FRAMEGEN=0
++DARNER_MENU_FPS=30
++DARNER_MENU_RT=off
++DARNER_REFLEX=boost
++DARNER_TEXTURE_QUALITY=half
++DARNER_VRAM_BUDGET_MB=6400
++DARNER_WATER_LIGHT=0
++DARNER_AMBIENT=0.8
++DARNER_AMBIENT_SPECULAR=0
++DARNER_AMBIENT_AIR=1
++DARNER_CONTROLS=keyboard
++DARNER_MOUSE_CAPTURE=1
++DARNER_MNK=1
++DARNER_FULLSCREEN=1
++DARNER_PANEL=1
++DARNER_PANEL_FPS=1
++DARNER_PANEL_GPU=1
++DARNER_PANEL_MEMORY=1
++DARNER_PANEL_CPU=1
++DARNER_UPLOAD_AHEAD=1
++DARNER_TEXTURE_NO_WAIT=1
++DARNER_AHEAD_ADMIT=1
++DARNER_AHEAD_ADMIT_MB=16
++DARNER_AHEAD_ADMIT_GAP_MS=16
++DARNER_AHEAD_ADMIT_WAIT_PCT=25
++DARNER_PRESENT_ASIDE=0
++DARNER_PRESENT_QUEUE=0
++DARNER_NEXUS_ADAPTIVE=1
++DARNER_NEXUS_GRAPHICS=1
++DARNER_NEXUS_LOW_SHADOWS=1024
++DARNER_NEXUS_LOW_VOLUMETRIC=1
++DARNER_NEXUS_LOD_SCALE=0.35
++DARNER_NEXUS_SMALL_CULL=2.0
++DARNER_NEXUS_VEHICLE_LOD_BIAS=1.0
++DARNER_NEXUS_VRS=auto
++DARNER_LONG_FRAMES=1
++DARNER_RAM_TRIM=soft
++DARNER_RAM_TRIM_SLICE_MB=4
++DARNER_RAM_TRIM_FREE_MB=4096
++DARNER_RAM_TRIM_SET_MB=18432
+--- a/nexus/profiles/smooth60.txt
++++ b/nexus/profiles/smooth60.txt
+@@ -0,0 +1,49 @@
++# KISSWDEV NEXUS 1.2 Experimental / RTX 4070 Laptop 8 GB, RAM 32 GB
++DARNER_ADAPTER=NVIDIA GeForce RTX 4070 Laptop GPU
++DARNER_MENU_SETTINGS_VERSION=2
++DARNER_MENU_AUTO_OFFERED=1
++DARNER_UPDATE_CHECK=0
++DARNER_MENU_PRESET=low
++DARNER_MENU_CONSOLE=series-s
++DARNER_MENU_S_RES=540
++DARNER_MENU_S_OUT=
++DARNER_MENU_RES=1080to1440
++DARNER_MENU_DLSS=performance
++DARNER_DLSS_PRESET=k
++DARNER_MENU_FG_TYPE=dlss
++DARNER_MENU_FRAMEGEN=2
++DARNER_MENU_FPS=30
++DARNER_MENU_RT=off
++DARNER_REFLEX=boost
++DARNER_TEXTURE_QUALITY=half
++DARNER_VRAM_BUDGET_MB=6400
++DARNER_WATER_LIGHT=0
++DARNER_AMBIENT=0.8
++DARNER_AMBIENT_SPECULAR=0
++DARNER_AMBIENT_AIR=1
++DARNER_CONTROLS=keyboard
++DARNER_MOUSE_CAPTURE=1
++DARNER_MNK=1
++DARNER_FULLSCREEN=1
++DARNER_PANEL=1
++DARNER_PANEL_FPS=1
++DARNER_PANEL_GPU=1
++DARNER_PANEL_MEMORY=1
++DARNER_PANEL_CPU=1
++DARNER_UPLOAD_AHEAD=1
++DARNER_TEXTURE_NO_WAIT=1
++DARNER_AHEAD_ADMIT=1
++DARNER_AHEAD_ADMIT_MB=16
++DARNER_AHEAD_ADMIT_GAP_MS=16
++DARNER_AHEAD_ADMIT_WAIT_PCT=25
++DARNER_PRESENT_ASIDE=0
++DARNER_PRESENT_QUEUE=0
++DARNER_NEXUS_ADAPTIVE=1
++DARNER_NEXUS_GRAPHICS=1
++DARNER_NEXUS_LOW_SHADOWS=1024
++DARNER_NEXUS_LOW_VOLUMETRIC=1
++DARNER_NEXUS_LOD_SCALE=0.35
++DARNER_NEXUS_SMALL_CULL=2.0
++DARNER_NEXUS_VEHICLE_LOD_BIAS=1.0
++DARNER_NEXUS_VRS=auto
++DARNER_LONG_FRAMES=1
+--- a/nexus/profiles/trace30.txt
++++ b/nexus/profiles/trace30.txt
+@@ -0,0 +1,50 @@
++# KISSWDEV NEXUS 1.2 Experimental / RTX 4070 Laptop 8 GB, RAM 32 GB
++DARNER_ADAPTER=NVIDIA GeForce RTX 4070 Laptop GPU
++DARNER_MENU_SETTINGS_VERSION=2
++DARNER_MENU_AUTO_OFFERED=1
++DARNER_UPDATE_CHECK=0
++DARNER_MENU_PRESET=low
++DARNER_MENU_CONSOLE=series-s
++DARNER_MENU_S_RES=540
++DARNER_MENU_S_OUT=
++DARNER_MENU_RES=1080to1440
++DARNER_MENU_DLSS=performance
++DARNER_DLSS_PRESET=k
++DARNER_MENU_FG_TYPE=dlss
++DARNER_MENU_FRAMEGEN=0
++DARNER_MENU_FPS=30
++DARNER_MENU_RT=off
++DARNER_REFLEX=boost
++DARNER_TEXTURE_QUALITY=half
++DARNER_VRAM_BUDGET_MB=6400
++DARNER_WATER_LIGHT=0
++DARNER_AMBIENT=0.8
++DARNER_AMBIENT_SPECULAR=0
++DARNER_AMBIENT_AIR=1
++DARNER_CONTROLS=keyboard
++DARNER_MOUSE_CAPTURE=1
++DARNER_MNK=1
++DARNER_FULLSCREEN=1
++DARNER_PANEL=1
++DARNER_PANEL_FPS=1
++DARNER_PANEL_GPU=1
++DARNER_PANEL_MEMORY=1
++DARNER_PANEL_CPU=1
++DARNER_UPLOAD_AHEAD=1
++DARNER_TEXTURE_NO_WAIT=1
++DARNER_AHEAD_ADMIT=1
++DARNER_AHEAD_ADMIT_MB=16
++DARNER_AHEAD_ADMIT_GAP_MS=16
++DARNER_AHEAD_ADMIT_WAIT_PCT=25
++DARNER_PRESENT_ASIDE=0
++DARNER_PRESENT_QUEUE=0
++DARNER_NEXUS_ADAPTIVE=1
++DARNER_NEXUS_GRAPHICS=1
++DARNER_NEXUS_LOW_SHADOWS=1024
++DARNER_NEXUS_LOW_VOLUMETRIC=1
++DARNER_NEXUS_LOD_SCALE=0.35
++DARNER_NEXUS_SMALL_CULL=2.0
++DARNER_NEXUS_VEHICLE_LOD_BIAS=1.0
++DARNER_NEXUS_VRS=auto
++DARNER_LONG_FRAMES=1
++DARNER_CARD_METER_PIPELINES=1
+--- a/nexus/profiles/turbo30.txt
++++ b/nexus/profiles/turbo30.txt
+@@ -0,0 +1,53 @@
++# KISSWDEV NEXUS 1.2 Experimental / RTX 4070 Laptop 8 GB, RAM 32 GB
++DARNER_ADAPTER=NVIDIA GeForce RTX 4070 Laptop GPU
++DARNER_MENU_SETTINGS_VERSION=2
++DARNER_MENU_AUTO_OFFERED=1
++DARNER_UPDATE_CHECK=0
++DARNER_MENU_PRESET=low
++DARNER_MENU_CONSOLE=series-s
++DARNER_MENU_S_RES=540
++DARNER_MENU_S_OUT=
++DARNER_MENU_RES=1080to1440
++DARNER_MENU_DLSS=performance
++DARNER_DLSS_PRESET=k
++DARNER_MENU_FG_TYPE=dlss
++DARNER_MENU_FRAMEGEN=0
++DARNER_MENU_FPS=30
++DARNER_MENU_RT=off
++DARNER_REFLEX=boost
++DARNER_TEXTURE_QUALITY=half
++DARNER_VRAM_BUDGET_MB=6400
++DARNER_WATER_LIGHT=0
++DARNER_AMBIENT=0
++DARNER_AMBIENT_SPECULAR=0
++DARNER_AMBIENT_AIR=0
++DARNER_CONTROLS=keyboard
++DARNER_MOUSE_CAPTURE=1
++DARNER_MNK=1
++DARNER_FULLSCREEN=1
++DARNER_PANEL=1
++DARNER_PANEL_FPS=1
++DARNER_PANEL_GPU=1
++DARNER_PANEL_MEMORY=1
++DARNER_PANEL_CPU=1
++DARNER_UPLOAD_AHEAD=1
++DARNER_TEXTURE_NO_WAIT=1
++DARNER_AHEAD_ADMIT=1
++DARNER_AHEAD_ADMIT_MB=16
++DARNER_AHEAD_ADMIT_GAP_MS=16
++DARNER_AHEAD_ADMIT_WAIT_PCT=25
++DARNER_PRESENT_ASIDE=0
++DARNER_PRESENT_QUEUE=0
++DARNER_NEXUS_ADAPTIVE=1
++DARNER_NEXUS_GRAPHICS=1
++DARNER_NEXUS_LOW_SHADOWS=1024
++DARNER_NEXUS_LOW_VOLUMETRIC=1
++DARNER_NEXUS_LOD_SCALE=0.35
++DARNER_NEXUS_SMALL_CULL=2.0
++DARNER_NEXUS_VEHICLE_LOD_BIAS=1.0
++DARNER_NEXUS_VRS=2x2
++DARNER_LONG_FRAMES=1
++DARNER_RAM_TRIM=soft
++DARNER_RAM_TRIM_SLICE_MB=4
++DARNER_RAM_TRIM_FREE_MB=4096
++DARNER_RAM_TRIM_SET_MB=18432

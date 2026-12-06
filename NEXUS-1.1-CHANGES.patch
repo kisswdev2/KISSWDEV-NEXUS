@@ -1,0 +1,782 @@
+--- a/BUILD-NEXUS.cmd
++++ b/BUILD-NEXUS.cmd
+@@ -4,7 +4,7 @@
+ where cargo >nul 2>&1 || (echo Install Rust with rustup and Visual Studio C++ Build Tools first. & pause & exit /b 1)
+ set "PROFILE=release"
+ if /i "%~1"=="fast" set "PROFILE=fast"
+-echo Building KISSWDEV NEXUS 1.0 (%PROFILE%)...
++echo Building KISSWDEV NEXUS 1.1 (%PROFILE%)...
+ cargo build --locked --profile %PROFILE% -p darner
+ if errorlevel 1 (echo Build failed. Save the Cargo error for troubleshooting. & pause & exit /b 1)
+ echo Output: %CD%\target\%PROFILE%\darner.exe
+--- a/PLAY-NEXUS.ps1
++++ b/PLAY-NEXUS.ps1
+@@ -1,9 +1,10 @@
+ param(
+     [Parameter(Mandatory)][string]$GameExe,
+-    [ValidateSet('baseline','adaptive','stable30','maxfps')][string]$Profile = 'stable30',
++    [ValidateSet('baseline','adaptive','stable30','maxfps','gpu30','gpu30max','stream30','light30')][string]$Profile = 'gpu30',
+     [ValidateSet('release','fast')][string]$Build = 'release',
+     [string]$StreamlineDir,
+-    [switch]$Preload
++    [switch]$Preload,
++    [switch]$ResetProfile
+ )
+ $ErrorActionPreference = 'Stop'
+ $root = $PSScriptRoot
+@@ -15,8 +16,17 @@
+ New-Item -ItemType Directory -Force -Path $homeDir | Out-Null
+ $stamp = Get-Date -Format 'yyyyMMdd-HHmmss-fff'
+ $settings = Join-Path $homeDir 'darner-settings.txt'
+-if (Test-Path -LiteralPath $settings) { Copy-Item -LiteralPath $settings -Destination "$settings.$stamp.bak" }
+-Copy-Item -LiteralPath (Join-Path $root "nexus\profiles\$Profile.txt") -Destination $settings -Force
++# Preserve F1 edits when repeating the same v1.1 profile. Switching profiles
++# or -ResetProfile restores its exact settings. Existing v1.0 settings are backed up.
++$marker = Join-Path $homeDir 'nexus-profile-1.1.txt'
++$previous = if (Test-Path -LiteralPath $marker) { (Get-Content -LiteralPath $marker -Raw).Trim() } else { '' }
++if ($ResetProfile -or $previous -ne $Profile -or !(Test-Path -LiteralPath $settings)) {
++    if (Test-Path -LiteralPath $settings) { Copy-Item -LiteralPath $settings -Destination "$settings.$stamp.bak" }
++    Copy-Item -LiteralPath (Join-Path $root "nexus\profiles\$Profile.txt") -Destination $settings -Force
++    Set-Content -LiteralPath $marker -Value $Profile -Encoding ASCII
++}
++# Snapshot settings for reproducibility; keep the original cache and SDKs.
++
+ $oldHome = $env:DARNER_HOME
+ $oldCache = $env:DARNER_CACHE_DIR
+ $oldData = $env:DARNER_DATA_DIR
+@@ -32,11 +42,12 @@
+     $benchDir = Join-Path $homeDir 'benchmarks'
+     New-Item -ItemType Directory -Force -Path $benchDir | Out-Null
+     $csv = Join-Path $benchDir "$Profile-$stamp.csv"
+-    $arguments = @('play', $game, '--series-s', '--fps', '30', '--dlss', 'performance', '--fg-type', 'dlss', '--set', "DARNER_BENCH_CSV=$csv", '--set', 'DARNER_UPDATE_CHECK=0')
++    Copy-Item -LiteralPath $settings -Destination "$csv.settings.txt"
++    $arguments = @('play', $game, '--series-s', '--fps', '30', '--set', "DARNER_BENCH_CSV=$csv", '--set', 'DARNER_UPDATE_CHECK=0')
+     # Explicit overrides preserve NEXUS flags even if the original menu rewrites its saved settings.
+     Get-Content -LiteralPath $settings | Where-Object { $_ -match '^DARNER_NEXUS_' } | ForEach-Object { $arguments += @('--set', $_) }
+     if ($Preload) { $arguments += '--preload' }
+-    Write-Host "NEXUS $Profile | benchmark: $csv"
++    Write-Host "NEXUS 1.1 $Profile | benchmark: $csv"
+     Push-Location $root
+     try { & $runner @arguments; if ($LASTEXITCODE -ne 0) { throw "Runner exited with $LASTEXITCODE" } }
+     finally { Pop-Location }
+--- a/README-NEXUS-RO.md
++++ b/README-NEXUS-RO.md
+@@ -1,40 +1,41 @@
+-# KISSWDEV NEXUS 1.0 — Experimental Source Preview
++# KISSWDEV NEXUS 1.1 — Anti-Stutter Experimental
+ 
+-**Scop:** 30 FPS nativ stabil; nu este un rezultat măsurat. Acesta este cod sursă, nu un EXE compilat sau o distribuție a jocului. Utilizează numai fișierele de joc la care ai drept de acces. Nu include LimberDev.exe, dump-uri, DLL-uri comerciale sau fișiere de joc. Nu executa binare necunoscute și nu dezactiva protecțiile Windows.
++## Ce este nou
++- **Host VRS Tier 1**: implementare Rust pe D3D12, independentă de hashul jocului. Rate 1x2/2x1/2x2. Verifică suportul GPU, aplică numai pe candidați opaci cu depth write, un singur sample, fără blending/logic op/UAV writes, viewport >=640x360, fără layout skinned cunoscut. Revine la 1x1 imediat după draw. Direct draws, mesh direct și indirecte negrupate; nu schimbă geometria, nu este frustum/occlusion culling și nu accelerează direct compute. Filtrul nu identifică perfect toate materialele; artefactele sau costul suplimentar sunt posibile. Dezactivare: `DARNER_NEXUS_VRS=off`.
++- **Upload Guardian**: revizuiește controllerul v1.0. Ia în calcul RAM fizică liberă, presiunea VRAM și așteptările GPU; RAM puțină singură nu forțează mutarea uploadurilor în coada principală. Intrare rapidă, recuperare după 5 ferestre, praguri 12/8 MiB și 20/33 ms pentru admiterea COPY. Nu eliberează RAM activă și nu este un allocator nou.
++- **Frame Doctor**: analizează CSV-urile reale, cadre lente, timpi de așteptare, pipeline, texturi, RAM și VRAM. Nu pretinde cauzalitate dintr-un singur cadru.
++- **Settings persistence**: F1 nu mai este suprascris la fiecare pornire a aceluiași profil v1.1; schimbarea profilului sau `-ResetProfile` resetează explicit și face backup. Snapshot al setărilor lângă CSV. Cache/SDK rămân în același director NEXUS.
++- **Hotfix E0433**: `eprintln!` în loc de `tracing::warn!` în aplicație; loghează hashul real. Patch-urile Hydra v1.0 rămân condiționate de hash și octeți. Nu se forțează pe BUILD UNKNOWN.
+ 
+-## Compilare
+-1. Extrage arhiva într-un folder propriu. Ai nevoie de Rust/rustup, Visual Studio Build Tools cu C++ și Windows SDK. Versiunea `1.98.1` este cea cerută de arhiva originală; Cargo.lock este păstrat. Dependențele upstream trebuie să fie disponibile.
+-2. Deschide CMD în folder și rulează `BUILD-NEXUS.cmd`. Pentru compilare rapidă: `BUILD-NEXUS.cmd fast`.
+-3. Rezultat așteptat: `target\release\darner.exe` (sau `target\fast\darner.exe`). Nu există un binar precompilat aici. Dacă build-ul eșuează, trimite prima eroare Cargo; nu dezactiva verificările de integritate.
++## Update peste v1.0 (recomandat)
++1. Închide jocul. Fă o copie a folderului proiectului (sau cel puțin a `target\release\darner.exe` și a sursei modificate).
++2. Extrage `KISSWDEV-NEXUS-1.1-UPDATE.zip` direct în folderul existent `KISSWDEV-NEXUS-1.0`, cu overwrite pentru fișierele din arhivă. Nu șterge `target`, cache-ul, SDK-urile sau save-urile.
++3. Rulează `BUILD-NEXUS.cmd` (release). Cargo poate reutiliza dependențele, dar rendererul și linkingul se refac. Pentru instalare curată există și arhiva Source completă. Nu conține EXE compilat.
++4. Din PowerShell, în folderul proiectului (după inspectarea scriptului, dacă Windows îl blochează, deblochează doar acel script):
++```powershell
++Unblock-File -Path '.\PLAY-NEXUS.ps1'
++powershell -ExecutionPolicy RemoteSigned -File '.\PLAY-NEXUS.ps1' -GameExe 'C:\Games\Grand Theft Auto VI\game\game_scarlett_master.exe' -Profile gpu30 -ResetProfile
++```
+ 
+-## Test standalone (recomandat)
+-Din PowerShell, în folderul sursei:
++## Profiluri și teste
++Toate: Series S, output 1080p implicit, FG off, cap 30, VRAM 6400 MiB planificat, half textures. Nu reprezintă limite fizice garantate.
++- `stable30`: controller nou, VRS off, 540p intern. Referință pentru v1.1.
++- `gpu30`: identic cu stable30 + VRS 1x2. Test recomandat inițial.
++- `gpu30max`: identic cu gpu30, dar VRS 2x2; mai agresiv, posibilă pierdere vizuală.
++- `stream30`: gpu30 + opțiuni upstream de cap al pasului texturilor 12 ms și catch-up off; poate reduce vârfurile, dar poate întârzia texturile. Nu este o limită hard real-time.
++- `light30`: gpu30 + ambient/air estimate off; imaginea poate fi mai întunecată.
++- `maxfps`: profilul vechi 360p, VRS off; 360p poate produce artefacte upstream.
++- `baseline`: fără controller și patch-uri NEXUS, VRS off. `adaptive`: controller fără patch-uri de titlu, VRS off.
++
++Pentru comparație rulează întâi `stable30`, apoi `gpu30`, cu `-ResetProfile` la fiecare. Aceeași zonă și traseu, cache încălzit, 120 secunde de gameplay, fără pauză sau F1 restart, FG off. Nu amesteca mai multe modificări simultan. Dacă VRS are artefacte, revino la stable30. Caută `NEXUS VRS capability` și `nexus_vrs_scopes` (număr cumulativ de apeluri cu VRS; dacă rămâne zero, nu s-a aplicat). `NEXUS adaptive upload tier` arată schimbări ale controllerului. `unsupported title hash` înseamnă că patch-urile de titlu au fost omise.
++
++CSV: `%LOCALAPPDATA%\KISSWDEV-NEXUS\benchmarks`. Trimite CSV și logul PowerShell. Cu Python 3:
+ ```powershell
+-.\PLAY-NEXUS.ps1 -GameExe 'D:\Games\GTA6\game_scarlett_master.exe' -Profile baseline
+-.\PLAY-NEXUS.ps1 -GameExe 'D:\Games\GTA6\game_scarlett_master.exe' -Profile adaptive
+-.\PLAY-NEXUS.ps1 -GameExe 'D:\Games\GTA6\game_scarlett_master.exe' -Profile stable30
++python .\nexus\frame_doctor.py 'C:\...\gpu30.csv' --start 60 --end 180
+ ```
+-Adaptează calea la fișierele tale. Dacă ai compilat `fast`, adaugă `-Build fast`. Pentru DLSS poți indica folderul local NVIDIA Streamline valid cu `-StreamlineDir 'D:\...\nvidia-sdk'`. Pentru preload adaugă `-Preload` dacă este necesar; urmează documentația originală pentru SDK-uri. Scriptul folosește `%LOCALAPPDATA%\KISSWDEV-NEXUS`, cu cache și date separate; setările NEXUS sunt salvate în backup la fiecare schimbare de profil. Nu copiază save-uri sau cache-uri Darner/Hydra și nu șterge cache-ul. Nu rula simultan două instanțe. Launcher-ul existent poate încerca executabilul compilat ca Custom Runner (aceeași interfață CLI Darner); compatibilitatea launcher-ului nu a fost testată. Dacă runner-ul nu acceptă setări noi, folosește scriptul standalone. 
++Alege intervalul real de gameplay. GPU timestamps au întârziere, contoarele CPU se suprapun. Nu compara meniuri cu gameplay. Ținta: 30 FPS, 1% low >=28 FPS, p99 <=35.7 ms; nu sunt rezultate obținute.
+ 
+-## Profiluri
+-- baseline: Darner original la același profil grafic, fără schimbările NEXUS; upload admission upstream activ.
+-- adaptive: baseline + controller NEXUS. Observă frametime mediu, așteptări GPU și presiune RAM/VRAM; folosește praguri și histerezis de trei ferestre. Limitează numai coada de upload anticipat; nu elimină draw-uri sau cadre. Poate agrava pop-in și latența încărcării texturilor.
+-- stable30: adaptive + 5 controale grafice Hydra (LOD 0.35, small cull 2, vehicle bias 1, shadows 1024, volumetrics 128/7). Se aplică numai hashului cunoscut de Darner, cu comparare exactă a octeților la fiecare site. Fiecare patch este separat; dacă un site nu corespunde, este lăsat nemodificat. Niciun patch nu se scrie pe EXE-ul original.
+-- maxfps: stable30, 360p intern și LOD 0.25/cull 3. Este mai agresiv; documentația Darner avertizează asupra artefactelor la 360p. Nu e profilul implicit.
+-Toate profilele: Series S, output 1080p implicit, cap 30, FG dezactivat pentru test, VRAM planificată 6400 MB, half textures. 6400 MB este buget de planificare, nu limită fizică garantată. Controllerul nu folosește un model AI; este un algoritm determinist. Nu este implementat camera-only frustum/occlusion, dynamic resolution, SSD cache nou, nici transfer complet al allocatorului Hydra. Nu sunt recuperate funcții din LimberDev.
++## Validare și limitări
++v1.0 a compilat pe Windows după hotfix-ul utilizatorului și a randat 29.7–30 FPS în interior, 24–27.5 FPS în captura exterioară, cu dropuri raportate la 10–20 FPS. v1.1 a fost integrat și verificat static; analyzerul Python testat sintetic. Rust/Cargo/Windows SDK și GPU Windows nu sunt disponibile aici: nu există build v1.1 verificat, teste Rust executate sau benchmark real. Nu promitem 30 FPS stabil. Nu sunt implementate dynamic resolution live, predictive camera streaming, frustum/occlusion culling sau SSD cache nou. Nu se dezactivează verificările de hash. Nu sunt incluse fișiere de joc, DLL-uri comerciale sau LimberDev. Utilizează numai fișiere la care ai drept de acces.
+ 
+-## Benchmark
+-Încălzește cache-ul înainte de măsurători. În fiecare profil parcurge același traseu, fără pauză, 120 s. Repetă de trei ori; folosește aceeași stare cache, același SDK, aceeași rezoluție și aceleași condiții de alimentare. Pentru analiză folosește fișierele CSV din `%LOCALAPPDATA%\KISSWDEV-NEXUS\benchmarks`. Cu Python 3:
+-```powershell
+-python .\nexus\benchmark.py 'C:\...\baseline.csv' 'C:\...\stable30.csv' --start 60 --end 180
+-```
+-Alege ferestrele efective de gameplay, nu loading/meniuri. Raportul afișează FPS mediu, 1% low definit ca inversul mediei celor mai lente 1% intervale, p99, cadre peste 50/100 ms, statusuri și rânduri pierdute. Intervalele sunt Present ale runtime-ului, nu un instrument independent de display. Dacă există rânduri pierdute/statusuri eșuate sau pauze, repetă testul. Țintă: 30 FPS, 1% low >= 28, p99 ~35.7 ms sau mai puțin. Acestea sunt criterii, nu performanță garantată.
+-
+-## Dezactivare / diagnostic
+-Profilul baseline dezactivează ambele schimbări NEXUS. Pentru controller independent: `DARNER_NEXUS_ADAPTIVE=0`; pentru patch-uri: `DARNER_NEXUS_GRAPHICS=0`. Caută în log `NEXUS adaptive upload tier` și `NEXUS graphics`. `Differs` înseamnă că site-ul a rămas nemodificat. Pentru recuperare, revino la runner-ul original, fără să înlocuiești binarul original.
+-
+-## Stadiu validare
+-Codul a fost integrat static; Rust/Cargo și Windows SDK nu sunt disponibile în mediul de creare. Nu s-a efectuat build, test GPU, audit de securitate sau benchmark real. Testele unitare Rust sunt incluse dar neexecutate. Analyzerul Python a fost testat pe date sintetice. Folosește doar ca preview experimental.
+-
+-## Licență / surse
+-Darner 2026.12.04.01 este baza; cele cinci controale sunt adaptări din `VIctory-Hydra-main/crates/victory-loader/src/engine.rs` și `patch.rs`, ambele furnizate de utilizator. Păstrate LICENSE GPL-3.0-or-later, CREDITS.md și codul original. Vezi `NEXUS-CHANGES.patch` pentru modificări și `nexus/UPSTREAM-HYDRA-NOTICE.md` pentru atribuiri. NEXUS 1.0 este eticheta acestei versiuni experimentale, nu versiunea oficială Darner.
++GPL-3.0-or-later; păstrate licența, CREDITS și sursa Darner 2026.12.04.01. Adaptări Hydra din sursa furnizată; vezi `nexus/UPSTREAM-HYDRA-NOTICE.md`. `NEXUS-1.1-CHANGES.patch` este delta față de v1.0. `NEXUS-CHANGES.patch` rămâne istoricul v1.0.
+--- a/apps/darner/src/run.rs
++++ b/apps/darner/src/run.rs
+@@ -906,7 +906,7 @@
+             // SAFETY: known original hash; the mapped image has not executed yet.
+             unsafe { darner_loader::nexus_graphics::apply_asked(image.base(), image.info().size_of_image as usize) };
+         } else {
+-            tracing::warn!("NEXUS graphics: unknown title hash; all overrides skipped");
++            eprintln!("NEXUS graphics: unsupported title hash {}; all overrides skipped (host VRS independent)", hash);
+         }
+     }
+     // Descriptor heap hooks (DARNER_HEAP_HOOKS=1): every store of the title's
+--- a/crates/darner-gpu/src/draw.rs
++++ b/crates/darner-gpu/src/draw.rs
+@@ -6373,7 +6373,10 @@
+                         list.ran_indirect(p.pso.as_raw() as usize, &p.name, crate::host::indirects::DIRECT, _total, &self.user);
+                     }
+                     // SAFETY: an open list with the pipeline bound and a grid within host limits.
+-                    unsafe { l6.DispatchMesh(x, y, z) };
++                    {
++                        let _vrs = self.nexus_vrs_scope(list);
++                        unsafe { l6.DispatchMesh(x, y, z) };
++                    }
+                     self.drew(crate::pipeline::host_pipeline(self.pipeline as This));
+                     self.mesh_scissor(list, false);
+                     self.finish_depth_writes(list);
+@@ -7151,6 +7154,20 @@
+         crate::streamline::fsr::camera::record(list, address, size, [viewport.Width, viewport.Height]);
+     }
+ 
++    /// Scope coarse shading to a large, opaque, depth-writing title pass.
++    /// No camera visibility claims: this changes pixel frequency only.
++    fn nexus_vrs_scope(&self, list: &HostList) -> Option<crate::nexus_vrs::Scope> {
++        if !crate::nexus_vrs::enabled() || self.targets.is_empty() || self.depth == 0
++            || self.depth_state == DEPTH_READ || self.pixel_mask().is_some() {
++            return None;
++        }
++        let [vp] = self.viewports.as_slice() else { return None };
++        if vp.Width < 640.0 || vp.Height < 360.0 { return None; }
++        let p = crate::pipeline::host_pipeline(self.pipeline as This)?;
++        if !p.nexus_vrs_eligible { return None; }
++        crate::nexus_vrs::Scope::begin(list)
++    }
++
+     pub(crate) fn draw(
+         &mut self,
+         list: &HostList,
+@@ -7190,11 +7207,11 @@
+             if let Some(viewport) = frontend {
+                 viewports(list, &[viewport]);
+             }
+-            // SAFETY: an open list with everything set.
+-            unsafe {
+-                list.list
+-                    .DrawInstanced(count, instances, from, first_instance)
+-            };
++            {
++                let _vrs = if frontend.is_none() && !rects && count > 3 { self.nexus_vrs_scope(list) } else { None };
++                // SAFETY: an open list with everything set.
++                unsafe { list.list.DrawInstanced(count, instances, from, first_instance) };
++            }
+             if frontend.is_some() {
+                 viewports(list, &self.viewports);
+             }
+@@ -7380,11 +7397,11 @@
+         if ran {
+             #[cfg(feature = "diagnostics")]
+             list.note_op(|| self.op_text(format!("indexed {indices}x{instances}"), false));
+-            // SAFETY: an open list with everything set.
+-            unsafe {
+-                list.list
+-                    .DrawIndexedInstanced(indices, instances, first, base, first_instance)
+-            };
++            {
++                let _vrs = if indices > 3 { self.nexus_vrs_scope(list) } else { None };
++                // SAFETY: an open list with everything set.
++                unsafe { list.list.DrawIndexedInstanced(indices, instances, first, base, first_instance) };
++            }
+             self.drew(crate::pipeline::host_pipeline(self.pipeline as This));
+             self.finish_depth_writes(list);
+             DRAWN.fetch_add(1, Ordering::Relaxed);
+@@ -7928,16 +7945,17 @@
+                 }
+                 // SAFETY: an open list with everything set; the scratch buffer and
+                 // host copies are kept alive by the list, and the signature is cached.
+-                unsafe {
+-                    list.list.ExecuteIndirect(
+-                        signature,
+-                        max,
+-                        &bounded,
+-                        at,
+-                        counter.as_ref().map(|(s, _)| &s.buffer),
+-                        counter.as_ref().map_or(0, |(s, at)| s.offset(*at)),
+-                    )
+-                };
++                {
++                    // Merged/held indirects remain at full rate; compute too.
++                    let _vrs = if kind != DISPATCH && !joining { self.nexus_vrs_scope(list) } else { None };
++                    unsafe {
++                        list.list.ExecuteIndirect(
++                            signature, max, &bounded, at,
++                            counter.as_ref().map(|(s, _)| &s.buffer),
++                            counter.as_ref().map_or(0, |(s, at)| s.offset(*at)),
++                        )
++                    };
++                }
+                 if kind == MESH {
+                     self.mesh_scissor(list, false);
+                 }
+--- a/crates/darner-gpu/src/lib.rs
++++ b/crates/darner-gpu/src/lib.rs
+@@ -78,6 +78,8 @@
+ pub mod device;
+ #[cfg(windows)]
+ mod draw;
++#[cfg(windows)]
++mod nexus_vrs;
+ #[cfg(windows)]
+ pub mod dxr;
+ pub mod dxgi;
+--- /dev/null
++++ b/crates/darner-gpu/src/nexus_vrs.rs
+@@ -0,0 +1,55 @@
++//! NEXUS 1.1 experimental Tier 1 VRS. Based on the host VRS approach in
++//! VIctory-Hydra-main/crates/victory-gpu/src/vrs.rs (GPL-3.0-or-later).
++//! No title offsets; no shading-rate image or extra GPU resources.
++use std::sync::{OnceLock, atomic::{AtomicU64, Ordering::Relaxed}};
++use windows::Win32::Graphics::Direct3D12::*;
++use windows::core::Interface;
++
++fn rate() -> Option<D3D12_SHADING_RATE> {
++    static RATE: OnceLock<Option<D3D12_SHADING_RATE>> = OnceLock::new();
++    *RATE.get_or_init(|| match std::env::var("DARNER_NEXUS_VRS").as_deref() {
++        Ok("1x2") => Some(D3D12_SHADING_RATE_1X2),
++        Ok("2x1") => Some(D3D12_SHADING_RATE_2X1),
++        Ok("2x2") => Some(D3D12_SHADING_RATE_2X2),
++        _ => None,
++    })
++}
++pub(crate) fn enabled() -> bool { rate().is_some() }
++fn supported() -> bool {
++    static SUPPORTED: OnceLock<bool> = OnceLock::new();
++    let Some(host) = crate::host::host_made() else { return false };
++    *SUPPORTED.get_or_init(|| {
++        let mut o = D3D12_FEATURE_DATA_D3D12_OPTIONS6::default();
++        // SAFETY: sized plain-data feature query on the current host device.
++        let ok = unsafe { host.device.CheckFeatureSupport(
++            D3D12_FEATURE_D3D12_OPTIONS6, (&raw mut o).cast(),
++            size_of::<D3D12_FEATURE_DATA_D3D12_OPTIONS6>() as u32,
++        ) }.is_ok() && o.VariableShadingRateTier.0 >= 1;
++        tracing::info!(supported = ok, tier = o.VariableShadingRateTier.0, "NEXUS VRS capability");
++        ok
++    })
++}
++static SCOPES: AtomicU64 = AtomicU64::new(0);
++pub(crate) fn scopes() -> u64 { SCOPES.load(Relaxed) }
++
++/// Restores full shading immediately after one eligible draw/indirect call.
++/// Does not change the title's geometry, dispatches, or pipeline cache keys.
++pub(crate) struct Scope(ID3D12GraphicsCommandList5);
++impl Scope {
++    pub(crate) fn begin(list: &crate::host::HostList) -> Option<Self> {
++        let rate = rate()?;
++        if !supported() { return None; }
++        let l5 = list.list.cast::<ID3D12GraphicsCommandList5>().ok()?;
++        // SAFETY: callers are recording an open direct graphics list, and
++        // feature support was queried. Null combiners use the default.
++        unsafe { l5.RSSetShadingRate(rate, None); }
++        SCOPES.fetch_add(1, Relaxed);
++        Some(Self(l5))
++    }
++}
++impl Drop for Scope {
++    fn drop(&mut self) {
++        // SAFETY: the scope ends before any other draw, list close or reset.
++        unsafe { self.0.RSSetShadingRate(D3D12_SHADING_RATE_1X1, None); }
++    }
++}
+--- a/crates/darner-gpu/src/pipeline/host.rs
++++ b/crates/darner-gpu/src/pipeline/host.rs
+@@ -462,6 +462,8 @@
+     /// (`darner_shader::emit::rect_list_gs`): its rectangle draws go out
+     /// as the title gives them, three vertices a rectangle.
+     pub(crate) rects: bool,
++    /// NEXUS: conservative candidate for optional coarse pixel shading.
++    pub(crate) nexus_vrs_eligible: bool,
+     /// Its shaders, for reports of slow submissions.
+     pub(crate) name: String,
+     /// Its depth, stencil, cull and blend state in short, for the frame
+@@ -735,12 +737,29 @@
+                 slots: 0,
+                 inputs: Vec::new(),
+                 rects: false,
++                nexus_vrs_eligible: false,
+                 state: String::new(),
+             });
+         }
+         let Some(g) = g else {
+             return refuse("graphics state not kept (plain description)", shaders);
+         };
++        // Restrict VRS to single-sample, opaque, depth-writing triangle passes.
++        // Do not change passes with UAV side effects, blending, or stencil writes.
++        let nexus_vrs_eligible = g.samples.Count == 1
++            && g.sample_mask == u32::MAX
++            && g.rasterizer.ForcedSampleCount == 0
++            && g.topology == D3D12_PRIMITIVE_TOPOLOGY_TYPE_TRIANGLE
++            && g.depth.DepthEnable.as_bool()
++            && g.depth.DepthWriteMask == D3D12_DEPTH_WRITE_MASK_ALL
++            && (!g.depth.StencilEnable.as_bool() || g.depth.StencilWriteMask == 0)
++            && !g.blend.AlphaToCoverageEnable.as_bool()
++            && g.targets.NumRenderTargets > 0
++            && g.blend.RenderTarget.iter().take(g.targets.NumRenderTargets.min(8) as usize)
++                .all(|b| !b.BlendEnable.as_bool() && !b.LogicOpEnable.as_bool())
++            && find("pixel").is_some()
++            && bound.iter().all(|s| !s.translated().writes)
++            && !g.skinned();
+         let depth_bounds = if g.depth_bounds {
+             if host.depth_bounds() {
+                 true
+@@ -833,6 +852,7 @@
+                 slots: 0,
+                 inputs: Vec::new(),
+                 rects: false,
++                nexus_vrs_eligible,
+                 state: String::new(),
+             });
+         }
+@@ -960,6 +980,7 @@
+             slots: g.slots(),
+             inputs: g.elements(),
+             rects: rect_gs.is_some(),
++            nexus_vrs_eligible: nexus_vrs_eligible && rect_gs.is_none(),
+             state: {
+                 let (d, r, b) = (&g.depth, &g.rasterizer, &g.blend.RenderTarget[0]);
+                 let face = |f: &D3D12_DEPTH_STENCILOP_DESC| {
+--- a/crates/darner-gpu/src/texture/ahead/nexus_policy.rs
++++ b/crates/darner-gpu/src/texture/ahead/nexus_policy.rs
+@@ -1,42 +1,45 @@
+-//! KISSWDEV NEXUS 1.0 experimental upload admission policy (GPL-3.0-or-later).
+-//! Pure policy; the renderer feeds one-second windows of timing and memory.
++//! NEXUS 1.1 upload admission policy, GPL-3.0-or-later.
++//! Controls only optional first-upload COPY admission; rejected jobs use upstream path.
+ #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+ pub(super) enum Tier { #[default] Normal, Guarded, Critical }
+-
+ #[derive(Default)]
+ pub(super) struct Controller { tier: Tier, quiet: u8 }
+ impl Controller {
+-    pub(super) fn update(&mut self, slow: bool, waited: bool, ram: bool, vram_pct: u64) -> Tier {
+-        let wanted = if vram_pct >= 100 && ram { Tier::Critical }
+-            else if ram || vram_pct >= 95 || (slow && waited) { Tier::Guarded }
++    pub(super) fn update(&mut self, slow: bool, waited: bool, ram: bool, free_mib: Option<u64>, vram_pct: u64) -> Tier {
++        let low = free_mib.is_some_and(|m| m <= 4096);
++        let very_low = free_mib.is_some_and(|m| m <= 2048);
++        // Physical RAM alone is not evidence that COPY traffic is the bottleneck.
++        let wanted = if (ram && vram_pct >= 100) || (very_low && vram_pct >= 95) { Tier::Critical }
++            else if (ram && waited) || (low && vram_pct >= 90) || vram_pct >= 95 || (slow && waited) { Tier::Guarded }
+             else { Tier::Normal };
+-        if wanted == Tier::Critical || (wanted == Tier::Guarded && self.tier == Tier::Normal) {
+-            self.tier = wanted;
+-            self.quiet = 0;
++        if wanted as u8 > self.tier as u8 {
++            self.tier = wanted; self.quiet = 0;
+         } else if wanted == self.tier {
+             self.quiet = 0;
+         } else {
+             self.quiet = self.quiet.saturating_add(1);
+-            if self.quiet >= 3 { self.tier = wanted; self.quiet = 0; }
++            if self.quiet >= 5 { self.tier = wanted; self.quiet = 0; }
+         }
+         self.tier
+     }
+ }
+ impl Tier {
+     pub(super) fn from_u8(x: u8) -> Self { match x { 1 => Self::Guarded, 2 => Self::Critical, _ => Self::Normal } }
+-    pub(super) fn backlog(self, normal: u64) -> u64 { match self { Self::Normal => normal, Self::Guarded => normal.min(16 << 20), Self::Critical => normal.min(8 << 20) } }
+-    pub(super) fn gap(self, normal: u64) -> u64 { match self { Self::Normal => normal, Self::Guarded => normal.max(16_000), Self::Critical => normal.max(33_000) } }
++    pub(super) fn backlog(self, normal: u64) -> u64 { match self { Self::Normal => normal, Self::Guarded => normal.min(12 << 20), Self::Critical => normal.min(8 << 20) } }
++    pub(super) fn gap(self, normal: u64) -> u64 { match self { Self::Normal => normal, Self::Guarded => normal.max(20_000), Self::Critical => normal.max(33_000) } }
+ }
+ #[cfg(test)]
+ mod tests {
+     use super::*;
+-    #[test] fn slow_cpu_alone_does_not_throttle() { assert_eq!(Controller::default().update(true,false,false,50),Tier::Normal); }
++    #[test] fn ram_alone_does_not_throttle() { assert_eq!(Controller::default().update(true,false,true,Some(1500),80),Tier::Normal); }
++    #[test] fn early_combined_pressure() { assert_eq!(Controller::default().update(false,false,false,Some(3500),92),Tier::Guarded); }
++    #[test] fn missing_sample_is_not_zero_ram() { assert_eq!(Controller::default().update(false,false,false,None,92),Tier::Normal); }
+     #[test] fn pressure_enters_immediately_and_recovers_slowly() {
+         let mut c=Controller::default();
+-        assert_eq!(c.update(false,false,true,101),Tier::Critical);
+-        for _ in 0..2 { assert_eq!(c.update(false,false,false,80),Tier::Critical); }
+-        assert_eq!(c.update(false,false,false,80),Tier::Normal);
++        assert_eq!(c.update(false,false,true,Some(1900),101),Tier::Critical);
++        for _ in 0..4 { assert_eq!(c.update(false,false,false,Some(6000),80),Tier::Critical); }
++        assert_eq!(c.update(false,false,false,Some(6000),80),Tier::Normal);
+     }
+-    #[test] fn caps_never_raise_a_limit() { assert_eq!(Tier::Critical.backlog(4<<20),4<<20); assert_eq!(Tier::Guarded.backlog(64<<20),16<<20); }
+-    #[test] fn persistent_gpu_wait_guards() { assert_eq!(Controller::default().update(true,true,false,80),Tier::Guarded); }
++    #[test] fn caps_never_raise_a_limit() { assert_eq!(Tier::Critical.backlog(4<<20),4<<20); assert_eq!(Tier::Guarded.backlog(64<<20),12<<20); }
++    #[test] fn persistent_gpu_wait_guards() { assert_eq!(Controller::default().update(true,true,false,None,80),Tier::Guarded); }
+ }
+--- a/crates/darner-gpu/src/texture/ahead.rs
++++ b/crates/darner-gpu/src/texture/ahead.rs
+@@ -166,11 +166,12 @@
+                     .filter(|m| m[0] != 0).map_or(0, |m| m[1].saturating_mul(100) / m[0]);
+                 let ram = crate::residency::pressured();
+                 let old = nexus_tier();
+-                let tier = samples.nexus.update(avg_us > 40_000, waited, ram, vram_pct);
++                let free_mib = crate::host::available_physical_ram().map(|b| b >> 20);
++                let tier = samples.nexus.update(avg_us > 37_000, waited, ram, free_mib, vram_pct);
+                 NEXUS_TIER.store(tier as u8, Relaxed);
+                 samples.nexus_sample = now;
+                 if tier != old {
+-                    tracing::info!(?tier, avg_us, waited, ram, vram_pct, "NEXUS adaptive upload tier");
++                    tracing::info!(?tier, avg_us, waited, ram, ?free_mib, vram_pct, "NEXUS adaptive upload tier");
+                 }
+             }
+         }
+@@ -185,6 +186,7 @@
+             contended_ms = samples.mode_us / 1000,
+             deferred_bytes = DEFERRED_BYTES.load(Relaxed),
+             spaced_batches = SPACED_BATCHES.load(Relaxed),
++            nexus_vrs_scopes = crate::nexus_vrs::scopes(),
+             "texture COPY admission since the start"
+         );
+     }
+--- a/nexus/UPSTREAM-HYDRA-NOTICE.md
++++ b/nexus/UPSTREAM-HYDRA-NOTICE.md
+@@ -1,2 +1,4 @@
+ # Upstream credit
+ Derived from user-provided VIctory-Hydra-main.zip, files `crates/victory-loader/src/engine.rs` and `patch.rs`. Upstream graphics header attributes the shadow and volumetric ideas to HSgod/ps5-fpsunlocker-gta6. Hydra and Darner are GPL-3.0-or-later per their Cargo workspace manifests. Original Darner CREDITS.md and LICENSE remain. See the original Hydra README and license in the supplied archive for complete original credits. No LimberDev source was available or copied.
++
++NEXUS 1.1 Tier 1 VRS adapts the feature-query and coarse shading API approach in Hydra `crates/victory-gpu/src/vrs.rs`. The scoped reset, conservative PSO filter and integration are NEXUS changes. No Tier 2 shading-rate image is ported.
+--- /dev/null
++++ b/nexus/frame_doctor.py
+@@ -0,0 +1,51 @@
++"""NEXUS 1.1 Frame Doctor: offline CSV diagnostics, Python 3 stdlib only.
++GPU timestamp results arrive late; counters overlap and are not causal proof.
++"""
++import argparse, csv, json, math, statistics
++from benchmark import summarize
++
++def num(row, key):
++    try:
++        x = float(row.get(key, ""))
++        return x if math.isfinite(x) and x >= 0 else None
++    except (TypeError, ValueError):
++        return None
++
++def diagnose(path, start=0, end=None):
++    valid = []
++    with open(path, newline="", encoding="utf-8-sig") as f:
++        for row in csv.DictReader(f):
++            t, ms, status = (num(row, k) for k in ("elapsed_ms", "frame_ms", "present_status"))
++            if t is None or ms is None or ms <= 0 or status not in (0, 1):
++                continue
++            if t / 1000 < start or (end is not None and t / 1000 > end):
++                continue
++            valid.append(row)
++    if not valid:
++        raise ValueError("No valid gameplay frames in selected interval")
++    slow = [r for r in valid if num(r, "frame_ms") > 50]
++    def stats(rows, key):
++        xs = [x for r in rows if (x := num(r, key)) is not None]
++        if not xs: return None
++        return {"samples":len(xs),"mean":round(statistics.mean(xs),2),"min":round(min(xs),2),"max":round(max(xs),2)}
++    counters = ["waited_card_ms", "copyback_ms", "prep_ms", "pipe_wait_ms", "tex_pass_ms", "tex_due", "tex_held_now", "shader_misses", "dropped"]
++    gauges = ["vram_used_mb", "vram_budget_mb", "shared_used_mb", "sys_avail_phys_mb", "sys_commit_left_mb", "proc_ws_mb"]
++    slow_rows = sorted(slow, key=lambda r: num(r,"frame_ms"), reverse=True)[:10]
++    top = [{k:num(r,k) for k in ["elapsed_ms","frame_ms","waited_card_ms","copyback_ms","pipe_wait_ms","tex_pass_ms","tex_due","shader_misses","dropped"]} for r in slow_rows]
++    gpu = {k:stats(valid,k) for k in ["card_lists_ms","card_sync_ms","card_check_ms"]}
++    return {"performance":summarize(path,start,end),"slow_frames_over_50ms":len(slow),
++        "all_frames_counters":{k:stats(valid,k) for k in counters},
++        "slow_frames_counters":{k:stats(slow,k) for k in counters},
++        "memory_gauges":{k:stats(valid,k) for k in gauges},
++        "delayed_gpu_timestamp_counters":gpu,"top_slow_frames":top,
++        "notes":["Counters can overlap; do not sum CPU wait/prep/copyback times.",
++                 "GPU timestamps are booked about one second late; compare long windows, not individual frames.",
++                 "Sparse gauges are sampled intermittently; null means unavailable.",
++                 "Compare the same unpaused gameplay route with warmed cache and identical settings. Correlation is not causation."]}
++
++def main():
++    p=argparse.ArgumentParser(description=__doc__);p.add_argument("csv",nargs="+");p.add_argument("--start",type=float,default=0);p.add_argument("--end",type=float);a=p.parse_args()
++    if a.start<0 or (a.end is not None and a.end<=a.start): p.error("Invalid interval")
++    for f in a.csv:
++        print(f);print(json.dumps(diagnose(f,a.start,a.end),indent=2))
++if __name__=="__main__": main()
+--- a/nexus/profiles/adaptive.txt
++++ b/nexus/profiles/adaptive.txt
+@@ -1,4 +1,4 @@
+-# KISSWDEV NEXUS 1.0 Experimental / RTX 4070 Laptop 8 GB, RAM 32 GB
++# KISSWDEV NEXUS 1.1 Experimental / RTX 4070 Laptop 8 GB, RAM 32 GB
+ DARNER_ADAPTER=NVIDIA GeForce RTX 4070 Laptop GPU
+ DARNER_MENU_SETTINGS_VERSION=2
+ DARNER_MENU_AUTO_OFFERED=1
+@@ -40,3 +40,4 @@
+ DARNER_PRESENT_QUEUE=0
+ DARNER_NEXUS_ADAPTIVE=1
+ DARNER_NEXUS_GRAPHICS=0
++DARNER_NEXUS_VRS=off
+--- a/nexus/profiles/baseline.txt
++++ b/nexus/profiles/baseline.txt
+@@ -1,4 +1,4 @@
+-# KISSWDEV NEXUS 1.0 Experimental / RTX 4070 Laptop 8 GB, RAM 32 GB
++# KISSWDEV NEXUS 1.1 Experimental / RTX 4070 Laptop 8 GB, RAM 32 GB
+ DARNER_ADAPTER=NVIDIA GeForce RTX 4070 Laptop GPU
+ DARNER_MENU_SETTINGS_VERSION=2
+ DARNER_MENU_AUTO_OFFERED=1
+@@ -40,3 +40,4 @@
+ DARNER_PRESENT_QUEUE=0
+ DARNER_NEXUS_ADAPTIVE=0
+ DARNER_NEXUS_GRAPHICS=0
++DARNER_NEXUS_VRS=off
+--- /dev/null
++++ b/nexus/profiles/gpu30.txt
+@@ -0,0 +1,48 @@
++# KISSWDEV NEXUS 1.1 Experimental / RTX 4070 Laptop 8 GB, RAM 32 GB
++DARNER_ADAPTER=NVIDIA GeForce RTX 4070 Laptop GPU
++DARNER_MENU_SETTINGS_VERSION=2
++DARNER_MENU_AUTO_OFFERED=1
++DARNER_UPDATE_CHECK=0
++DARNER_MENU_PRESET=low
++DARNER_MENU_CONSOLE=series-s
++DARNER_MENU_S_RES=540
++DARNER_MENU_S_OUT=
++DARNER_MENU_RES=1080to1440
++DARNER_MENU_DLSS=performance
++DARNER_DLSS_PRESET=k
++DARNER_MENU_FG_TYPE=dlss
++DARNER_MENU_FRAMEGEN=0
++DARNER_MENU_FPS=30
++DARNER_MENU_RT=off
++DARNER_REFLEX=boost
++DARNER_TEXTURE_QUALITY=half
++DARNER_VRAM_BUDGET_MB=6400
++DARNER_WATER_LIGHT=0
++DARNER_AMBIENT=0.8
++DARNER_AMBIENT_SPECULAR=0
++DARNER_AMBIENT_AIR=1
++DARNER_CONTROLS=keyboard
++DARNER_MOUSE_CAPTURE=1
++DARNER_MNK=1
++DARNER_FULLSCREEN=1
++DARNER_PANEL=1
++DARNER_PANEL_FPS=1
++DARNER_PANEL_GPU=1
++DARNER_PANEL_MEMORY=1
++DARNER_PANEL_CPU=1
++DARNER_UPLOAD_AHEAD=1
++DARNER_TEXTURE_NO_WAIT=1
++DARNER_AHEAD_ADMIT=1
++DARNER_AHEAD_ADMIT_MB=16
++DARNER_AHEAD_ADMIT_GAP_MS=16
++DARNER_AHEAD_ADMIT_WAIT_PCT=25
++DARNER_PRESENT_ASIDE=0
++DARNER_PRESENT_QUEUE=0
++DARNER_NEXUS_ADAPTIVE=1
++DARNER_NEXUS_GRAPHICS=1
++DARNER_NEXUS_LOW_SHADOWS=1024
++DARNER_NEXUS_LOW_VOLUMETRIC=1
++DARNER_NEXUS_LOD_SCALE=0.35
++DARNER_NEXUS_SMALL_CULL=2.0
++DARNER_NEXUS_VEHICLE_LOD_BIAS=1.0
++DARNER_NEXUS_VRS=1x2
+--- /dev/null
++++ b/nexus/profiles/gpu30max.txt
+@@ -0,0 +1,48 @@
++# KISSWDEV NEXUS 1.1 Experimental / RTX 4070 Laptop 8 GB, RAM 32 GB
++DARNER_ADAPTER=NVIDIA GeForce RTX 4070 Laptop GPU
++DARNER_MENU_SETTINGS_VERSION=2
++DARNER_MENU_AUTO_OFFERED=1
++DARNER_UPDATE_CHECK=0
++DARNER_MENU_PRESET=low
++DARNER_MENU_CONSOLE=series-s
++DARNER_MENU_S_RES=540
++DARNER_MENU_S_OUT=
++DARNER_MENU_RES=1080to1440
++DARNER_MENU_DLSS=performance
++DARNER_DLSS_PRESET=k
++DARNER_MENU_FG_TYPE=dlss
++DARNER_MENU_FRAMEGEN=0
++DARNER_MENU_FPS=30
++DARNER_MENU_RT=off
++DARNER_REFLEX=boost
++DARNER_TEXTURE_QUALITY=half
++DARNER_VRAM_BUDGET_MB=6400
++DARNER_WATER_LIGHT=0
++DARNER_AMBIENT=0.8
++DARNER_AMBIENT_SPECULAR=0
++DARNER_AMBIENT_AIR=1
++DARNER_CONTROLS=keyboard
++DARNER_MOUSE_CAPTURE=1
++DARNER_MNK=1
++DARNER_FULLSCREEN=1
++DARNER_PANEL=1
++DARNER_PANEL_FPS=1
++DARNER_PANEL_GPU=1
++DARNER_PANEL_MEMORY=1
++DARNER_PANEL_CPU=1
++DARNER_UPLOAD_AHEAD=1
++DARNER_TEXTURE_NO_WAIT=1
++DARNER_AHEAD_ADMIT=1
++DARNER_AHEAD_ADMIT_MB=16
++DARNER_AHEAD_ADMIT_GAP_MS=16
++DARNER_AHEAD_ADMIT_WAIT_PCT=25
++DARNER_PRESENT_ASIDE=0
++DARNER_PRESENT_QUEUE=0
++DARNER_NEXUS_ADAPTIVE=1
++DARNER_NEXUS_GRAPHICS=1
++DARNER_NEXUS_LOW_SHADOWS=1024
++DARNER_NEXUS_LOW_VOLUMETRIC=1
++DARNER_NEXUS_LOD_SCALE=0.35
++DARNER_NEXUS_SMALL_CULL=2.0
++DARNER_NEXUS_VEHICLE_LOD_BIAS=1.0
++DARNER_NEXUS_VRS=2x2
+--- /dev/null
++++ b/nexus/profiles/light30.txt
+@@ -0,0 +1,48 @@
++# KISSWDEV NEXUS 1.1 Experimental / RTX 4070 Laptop 8 GB, RAM 32 GB
++DARNER_ADAPTER=NVIDIA GeForce RTX 4070 Laptop GPU
++DARNER_MENU_SETTINGS_VERSION=2
++DARNER_MENU_AUTO_OFFERED=1
++DARNER_UPDATE_CHECK=0
++DARNER_MENU_PRESET=low
++DARNER_MENU_CONSOLE=series-s
++DARNER_MENU_S_RES=540
++DARNER_MENU_S_OUT=
++DARNER_MENU_RES=1080to1440
++DARNER_MENU_DLSS=performance
++DARNER_DLSS_PRESET=k
++DARNER_MENU_FG_TYPE=dlss
++DARNER_MENU_FRAMEGEN=0
++DARNER_MENU_FPS=30
++DARNER_MENU_RT=off
++DARNER_REFLEX=boost
++DARNER_TEXTURE_QUALITY=half
++DARNER_VRAM_BUDGET_MB=6400
++DARNER_WATER_LIGHT=0
++DARNER_AMBIENT=0
++DARNER_AMBIENT_SPECULAR=0
++DARNER_AMBIENT_AIR=0
++DARNER_CONTROLS=keyboard
++DARNER_MOUSE_CAPTURE=1
++DARNER_MNK=1
++DARNER_FULLSCREEN=1
++DARNER_PANEL=1
++DARNER_PANEL_FPS=1
++DARNER_PANEL_GPU=1
++DARNER_PANEL_MEMORY=1
++DARNER_PANEL_CPU=1
++DARNER_UPLOAD_AHEAD=1
++DARNER_TEXTURE_NO_WAIT=1
++DARNER_AHEAD_ADMIT=1
++DARNER_AHEAD_ADMIT_MB=16
++DARNER_AHEAD_ADMIT_GAP_MS=16
++DARNER_AHEAD_ADMIT_WAIT_PCT=25
++DARNER_PRESENT_ASIDE=0
++DARNER_PRESENT_QUEUE=0
++DARNER_NEXUS_ADAPTIVE=1
++DARNER_NEXUS_GRAPHICS=1
++DARNER_NEXUS_LOW_SHADOWS=1024
++DARNER_NEXUS_LOW_VOLUMETRIC=1
++DARNER_NEXUS_LOD_SCALE=0.35
++DARNER_NEXUS_SMALL_CULL=2.0
++DARNER_NEXUS_VEHICLE_LOD_BIAS=1.0
++DARNER_NEXUS_VRS=1x2
+--- a/nexus/profiles/maxfps.txt
++++ b/nexus/profiles/maxfps.txt
+@@ -1,4 +1,4 @@
+-# KISSWDEV NEXUS 1.0 Experimental / RTX 4070 Laptop 8 GB, RAM 32 GB
++# KISSWDEV NEXUS 1.1 Experimental / RTX 4070 Laptop 8 GB, RAM 32 GB
+ DARNER_ADAPTER=NVIDIA GeForce RTX 4070 Laptop GPU
+ DARNER_MENU_SETTINGS_VERSION=2
+ DARNER_MENU_AUTO_OFFERED=1
+@@ -45,3 +45,4 @@
+ DARNER_NEXUS_LOD_SCALE=0.25
+ DARNER_NEXUS_SMALL_CULL=3.0
+ DARNER_NEXUS_VEHICLE_LOD_BIAS=1.0
++DARNER_NEXUS_VRS=off
+--- a/nexus/profiles/stable30.txt
++++ b/nexus/profiles/stable30.txt
+@@ -1,4 +1,4 @@
+-# KISSWDEV NEXUS 1.0 Experimental / RTX 4070 Laptop 8 GB, RAM 32 GB
++# KISSWDEV NEXUS 1.1 Experimental / RTX 4070 Laptop 8 GB, RAM 32 GB
+ DARNER_ADAPTER=NVIDIA GeForce RTX 4070 Laptop GPU
+ DARNER_MENU_SETTINGS_VERSION=2
+ DARNER_MENU_AUTO_OFFERED=1
+@@ -45,3 +45,4 @@
+ DARNER_NEXUS_LOD_SCALE=0.35
+ DARNER_NEXUS_SMALL_CULL=2.0
+ DARNER_NEXUS_VEHICLE_LOD_BIAS=1.0
++DARNER_NEXUS_VRS=off
+--- /dev/null
++++ b/nexus/profiles/stream30.txt
+@@ -0,0 +1,50 @@
++# KISSWDEV NEXUS 1.1 Experimental / RTX 4070 Laptop 8 GB, RAM 32 GB
++DARNER_ADAPTER=NVIDIA GeForce RTX 4070 Laptop GPU
++DARNER_MENU_SETTINGS_VERSION=2
++DARNER_MENU_AUTO_OFFERED=1
++DARNER_UPDATE_CHECK=0
++DARNER_MENU_PRESET=low
++DARNER_MENU_CONSOLE=series-s
++DARNER_MENU_S_RES=540
++DARNER_MENU_S_OUT=
++DARNER_MENU_RES=1080to1440
++DARNER_MENU_DLSS=performance
++DARNER_DLSS_PRESET=k
++DARNER_MENU_FG_TYPE=dlss
++DARNER_MENU_FRAMEGEN=0
++DARNER_MENU_FPS=30
++DARNER_MENU_RT=off
++DARNER_REFLEX=boost
++DARNER_TEXTURE_QUALITY=half
++DARNER_VRAM_BUDGET_MB=6400
++DARNER_WATER_LIGHT=0
++DARNER_AMBIENT=0.8
++DARNER_AMBIENT_SPECULAR=0
++DARNER_AMBIENT_AIR=1
++DARNER_CONTROLS=keyboard
++DARNER_MOUSE_CAPTURE=1
++DARNER_MNK=1
++DARNER_FULLSCREEN=1
++DARNER_PANEL=1
++DARNER_PANEL_FPS=1
++DARNER_PANEL_GPU=1
++DARNER_PANEL_MEMORY=1
++DARNER_PANEL_CPU=1
++DARNER_UPLOAD_AHEAD=1
++DARNER_TEXTURE_NO_WAIT=1
++DARNER_AHEAD_ADMIT=1
++DARNER_AHEAD_ADMIT_MB=16
++DARNER_AHEAD_ADMIT_GAP_MS=16
++DARNER_AHEAD_ADMIT_WAIT_PCT=25
++DARNER_PRESENT_ASIDE=0
++DARNER_PRESENT_QUEUE=0
++DARNER_NEXUS_ADAPTIVE=1
++DARNER_NEXUS_GRAPHICS=1
++DARNER_NEXUS_LOW_SHADOWS=1024
++DARNER_NEXUS_LOW_VOLUMETRIC=1
++DARNER_NEXUS_LOD_SCALE=0.35
++DARNER_NEXUS_SMALL_CULL=2.0
++DARNER_NEXUS_VEHICLE_LOD_BIAS=1.0
++DARNER_NEXUS_VRS=1x2
++DARNER_TEXSPK_PASS_MS=12
++DARNER_TEXTURE_CATCHUP=0
