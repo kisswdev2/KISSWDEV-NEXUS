@@ -54,7 +54,7 @@ Licensed under GPL-3.0-or-later.
 Original upstream copyright notices, third-party licenses and author attributions must be retained.
 
 NEXUS modifications and adaptive performance development by **KISSWDEV**.
-<p align="center"><img src="docs/nexus2.jpg" alt="Darner" width="260"></p>
+<p align="center"><img src="docs/nexus2.jpg" alt="Darner" width="480"></p>
 
 ## Disclaimer
 
